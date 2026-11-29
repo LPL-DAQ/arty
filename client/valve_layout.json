@@ -1,0 +1,136 @@
+{
+  "_note": "x/y are pixel positions on the SVG (5287x3325). 'normally' is NC or NO; omit if unknown. Names are matched to valve_map.json ignoring case, dashes and spaces. Use Edit layout in the GUI to drag markers and save. Optional per-valve 'r' (marker radius) and 'label' ('right' to put the state text beside the marker).",
+  "valves": [
+    {
+      "name": "SV-001",
+      "x": 1223,
+      "y": 1280,
+      "normally": "NC"
+    },
+    {
+      "name": "SV-002",
+      "x": 872,
+      "y": 1051,
+      "normally": "NC"
+    },
+    {
+      "name": "GBV-001",
+      "x": 870,
+      "y": 1502
+    },
+    {
+      "name": "SV-004",
+      "x": 1825,
+      "y": 802,
+      "normally": "NC"
+    },
+    {
+      "name": "SV-003",
+      "x": 1771,
+      "y": 1763,
+      "normally": "NC"
+    },
+    {
+      "name": "PBV-004",
+      "x": 2340,
+      "y": 438,
+      "normally": "NO"
+    },
+    {
+      "name": "PBV-003",
+      "x": 2370,
+      "y": 2104,
+      "normally": "NO"
+    },
+    {
+      "name": "PBV-101",
+      "x": 3280,
+      "y": 804,
+      "normally": "NC"
+    },
+    {
+      "name": "GBV-101",
+      "x": 2882,
+      "y": 413
+    },
+    {
+      "name": "TV-101",
+      "x": 3693,
+      "y": 804
+    },
+    {
+      "name": "SV-301",
+      "x": 2978,
+      "y": 1206,
+      "normally": "NO"
+    },
+    {
+      "name": "TV-201",
+      "x": 3059,
+      "y": 1768
+    },
+    {
+      "name": "SV-201",
+      "x": 3326,
+      "y": 1763,
+      "normally": "NC"
+    },
+    {
+      "name": "HBV-201",
+      "x": 2882,
+      "y": 2003
+    },
+    {
+      "name": "SVR-004",
+      "x": 3623,
+      "y": 1858,
+      "normally": "NC",
+      "r": 48,
+      "label": "right"
+    },
+    {
+      "name": "SVR-003",
+      "x": 3623,
+      "y": 2003,
+      "normally": "NC",
+      "r": 48,
+      "label": "right"
+    },
+    {
+      "name": "SVR-002",
+      "x": 3623,
+      "y": 2137,
+      "normally": "NC",
+      "r": 48,
+      "label": "right"
+    },
+    {
+      "name": "SVR-001",
+      "x": 3623,
+      "y": 2260,
+      "normally": "NC",
+      "r": 48,
+      "label": "right"
+    },
+    {
+      "name": "NVG-001",
+      "x": 954,
+      "y": 2674
+    },
+    {
+      "name": "NVG-003",
+      "x": 1570,
+      "y": 2785
+    },
+    {
+      "name": "NVG-002",
+      "x": 1379,
+      "y": 2937
+    },
+    {
+      "name": "BVG-101",
+      "x": 2704,
+      "y": 2880
+    }
+  ]
+}

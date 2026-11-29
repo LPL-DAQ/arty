@@ -2541,8 +2541,15 @@ def cmd_valve_sequences():
     ValveSequenceMode(sock, console, client_commands=client_valve_commands.for_connection(sock)).run()
 
 
+def cmd_valve_gui():
+    # Like vlvseq, the GUI owns command/reply traffic on the socket until it is closed (Ctrl+C).
+    from valve_gui import run_gui
+    run_gui(sock, console, client_commands=client_valve_commands.for_connection(sock))
+
+
 MENU_ITEMS = [
     ('vlvseq', 'vlvseq', 'Manual valve control and autonomous sequences', cmd_valve_sequences),
+    ('gui', 'valvegui', 'Valve control GUI (P&ID diagram in your browser)', cmd_valve_gui),
     ('sub', 'subscribe', 'Subscribe to data stream', cmd_subscribe_data_stream),
     ('id', 'identify', 'Identify this client (GNC)', cmd_identify_client),
     ('check', 'check', 'Check system is not aborted', cmd_is_not_aborted),

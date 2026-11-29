@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ranger 1 – Valve Control</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#14171c; --panel:#1c2028; --line:#2c323d; --text:#e6e9ef; --muted:#8a93a3;
+          --open:#00c853; --closed:#e53935; --unk:#fbc02d; --accent:#4da3ff; }
+  * { box-sizing:border-box; }
+  html,body { height:100%; margin:0; background:var(--bg); color:var(--text);
+              font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  #app { display:grid; grid-template-columns:1fr 380px; height:100%; }
+  #stage { background:#fff; overflow:hidden; position:relative; cursor:grab; touch-action:none; }
+  #stage.dragging { cursor:grabbing; }
+  #stage svg { width:100%; height:100%; display:block; }
+  #side { background:var(--panel); border-left:1px solid var(--line); display:flex; flex-direction:column; min-height:0; }
+  .sec { padding:12px 14px; border-bottom:1px solid var(--line); }
+  h2 { margin:0 0 8px; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:8px; align-items:center; }
+  .grow { flex:1; }
+  button { font:inherit; color:var(--text); background:#262c37; border:1px solid var(--line); border-radius:6px;
+           padding:7px 12px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:var(--accent); }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  button.go { background:#0b6b34; border-color:#0f8a44; }
+  button.stop { background:#7d1f1f; border-color:#a82a2a; }
+  #arm.on { background:#b3261e; border-color:#e53935; font-weight:700; }
+  .pill { display:inline-block; padding:1px 8px; border-radius:99px; font-size:12px; font-weight:600; }
+  .pill.open { background:#0b3d20; color:#6dffa6; } .pill.closed { background:#4a1614; color:#ff9a95; }
+  .pill.unknown { background:#4a3d0c; color:#ffe27a; } .pill.unmapped { background:#2a2f38; color:var(--muted); }
+  #conn { font-size:12px; color:var(--muted); }
+  #conn b { color:var(--open); } #conn b.bad { color:var(--closed); }
+  #sel .name { font-size:20px; font-weight:700; }
+  #sel dl { display:grid; grid-template-columns:auto 1fr; gap:2px 12px; margin:8px 0; }
+  #sel dt { color:var(--muted); } #sel dd { margin:0; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th { text-align:left; color:var(--muted); font-weight:600; padding:4px 6px; position:sticky; top:0; background:var(--panel); }
+  td { padding:4px 6px; border-top:1px solid var(--line); }
+  tr.row-v { cursor:pointer; } tr.row-v:hover, tr.row-v.sel { background:#252b36; }
+  #tablewrap { overflow:auto; flex:1; min-height:120px; }
+  #log { height:130px; overflow:auto; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; color:var(--muted); }
+  #log .err { color:#ff9a95; } #log .ok { color:#6dffa6; }
+  #banner { position:absolute; top:10px; left:50%; transform:translateX(-50%); background:#b3261e; color:#fff;
+            padding:6px 14px; border-radius:6px; font-weight:600; display:none; z-index:5; }
+  #legend { position:absolute; left:10px; bottom:10px; background:rgba(20,23,28,.88); color:var(--text);
+            padding:8px 10px; border-radius:8px; font-size:12px; display:flex; gap:12px; }
+  #legend i { display:inline-block; width:11px; height:11px; border-radius:50%; margin-right:5px; vertical-align:-1px; }
+
+  /* markers drawn on the SVG */
+  .mk { cursor:pointer; }
+  .mk .ring { stroke-width:12; transition:fill .25s, stroke .25s; }
+  .mk.open .ring    { fill:rgba(0,200,83,.30);  stroke:#00a844; }
+  .mk.closed .ring  { fill:rgba(229,57,53,.28); stroke:#c62828; }
+  .mk.unknown .ring { fill:rgba(251,192,45,.25); stroke:#f9a825; stroke-dasharray:22 14; }
+  .mk.unmapped .ring{ fill:rgba(144,164,175,.10); stroke:#90a4ae; stroke-width:7; stroke-dasharray:14 12; }
+  .mk.selected .ring{ stroke:#1e6bff; stroke-width:20; }
+  .mk.pending .ring { animation:pulse .7s ease-in-out infinite alternate; }
+  @keyframes pulse { from { stroke-width:8; } to { stroke-width:26; } }
+  .mk text { font:700 54px system-ui,sans-serif; text-anchor:middle; paint-order:stroke; stroke:#fff; stroke-width:14px; stroke-linejoin:round; }
+  .mk.open text { fill:#007a33; } .mk.closed text { fill:#b71c1c; } .mk.unknown text { fill:#a66f00; }
+  .mk .bolt { stroke-width:5; stroke:#555; fill:#fff; } .mk .bolt.on { fill:#ffd600; stroke:#8a6d00; }
+  body.edit .mk { cursor:move; } body.edit .mk .ring { stroke-dasharray:18 10; }
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="stage"><div id="banner">NO BOARD STATUS</div>
+    <div id="legend">
+      <span><i style="background:var(--open)"></i>Open</span>
+      <span><i style="background:var(--closed)"></i>Closed</span>
+      <span><i style="background:var(--unk)"></i>Unknown</span>
+      <span><i style="background:#ffd600;border:1px solid #8a6d00"></i>Powered</span>
+      <span><i style="background:#90a4ae"></i>Not in valve map</span>
+    </div>
+  </div>
+  <aside id="side">
+    <div class="sec">
+      <div class="row">
+        <strong class="grow">Ranger 1 valve control</strong>
+        <span id="conn">…</span>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button id="arm" class="grow">ARM COMMANDS</button>
+        <button id="abort" class="stop" title="Abort sequence and request all outputs off (no arming needed)">ABORT</button>
+        <button id="edit">Edit layout</button>
+        <button id="fit">Fit</button>
+      </div>
+      <div id="seq" style="margin-top:8px;font-size:13px"></div>
+      <div id="armnote" style="color:var(--muted);font-size:12px;margin-top:6px">Disarmed: clicking valves only selects them. Arming auto-disarms after 30 s idle (or press Esc). Open/closed is inferred from GPIO readback and NC/NO, not a position sensor.</div>
+    </div>
+    <div class="sec" id="sel"><h2>Selected valve</h2><div style="color:var(--muted)">Click a valve on the diagram.</div></div>
+    <div id="tablewrap" class="sec" style="padding-top:6px">
+      <table><thead><tr><th>Valve</th><th>Ch</th><th>State</th><th>Power</th><th>Control</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+    <div class="sec"><h2>Event log</h2><div id="log"></div></div>
+  </aside>
+</div>
+
+<script>
+const NS = 'http://www.w3.org/2000/svg';
+const $ = s => document.querySelector(s);
+const H = { 'Content-Type': 'application/json', 'X-Clover-GUI': '1' };
+let svg, overlay, layout, state = { valves: [] }, vb, vbFull;
+let markers = {}, selected = null, armed = false, armTimer = null, editMode = false;
+const pending = {};  // name -> {want, t}
+
+function log(msg, cls = '') {
+  const d = document.createElement('div'); d.className = cls;
+  d.textContent = new Date().toLocaleTimeString() + '  ' + msg;
+  $('#log').prepend(d);
+}
+
+// ---------- setup
+async function init() {
+  const [svgText, lay] = await Promise.all([
+    fetch('/diagram.svg').then(r => r.text()), fetch('/api/layout').then(r => r.json())]);
+  layout = lay;
+  $('#stage').insertAdjacentHTML('afterbegin', svgText);
+  svg = $('#stage svg');
+  const W = +svg.getAttribute('width'), Hh = +svg.getAttribute('height');
+  svg.removeAttribute('width'); svg.removeAttribute('height');
+  vbFull = { x: 0, y: 0, w: W, h: Hh }; vb = { ...vbFull }; applyVB();
+  overlay = document.createElementNS(NS, 'g'); svg.appendChild(overlay);
+  buildMarkers(); setupPanZoom();
+  poll(); setInterval(poll, 250);
+}
+
+function buildMarkers() {
+  overlay.innerHTML = ''; markers = {};
+  for (const v of layout.valves) {
+    const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'mk unmapped');
+    g.setAttribute('transform', `translate(${v.x} ${v.y})`);
+    const r = v.r || 78, side = v.label === 'right';
+    g.innerHTML = `<circle class="ring" r="${r}"/><text ${side ? `x="${r + 20}" y="19" style="text-anchor:start"` : `y="${-r - 22}"`}></text>` +
+                  `<circle class="bolt" cx="${r * .74}" cy="${-r * .74}" r="${Math.max(12, r / 4)}"/>`;
+    g.addEventListener('click', e => { if (!dragMoved) select(v.name); });
+    g.addEventListener('pointerdown', e => startMarkerDrag(e, v, g));
+    overlay.appendChild(g); markers[v.name] = { g, text: g.querySelector('text'), bolt: g.querySelector('.bolt') };
+  }
+}
+
+// ---------- state polling and rendering
+function viewOf(v) {
+  if (!v.mapped) return { cls: 'unmapped', label: '' };
+  if (v.powered === null) return { cls: 'unknown', label: '?' };
+  if (v.open === null) return { cls: v.powered ? 'open' : 'closed', label: v.powered ? 'ON' : 'OFF' };
+  return { cls: v.open ? 'open' : 'closed', label: v.open ? 'OPEN' : 'CLOSED' };
+}
+
+async function poll() {
+  try { state = await fetch('/api/state').then(r => r.json()); }
+  catch { $('#conn').innerHTML = '<b class="bad">GUI server unreachable</b>'; return; }
+  $('#conn').innerHTML = state.connected ? '<b>● board connected</b>' : '<b class="bad">● no board status</b>';
+  $('#banner').textContent = state.message || 'NO BOARD STATUS';
+  $('#banner').style.display = (!state.connected || state.message) ? 'block' : 'none';
+  renderSeq();
+  const now = Date.now();
+  for (const v of state.valves) {
+    const p = pending[v.name];
+    if (p) {
+      if (v.powered === p.want) { log(`${v.name} confirmed ${describe(v, true)}`, 'ok'); delete pending[v.name]; }
+      else if (now - p.t > 4000) { log(`${v.name}: no confirmation from board after 4 s`, 'err'); delete pending[v.name]; }
+    }
+    const m = markers[v.name]; if (!m) continue;
+    const vw = viewOf(v);
+    m.g.setAttribute('class', `mk ${vw.cls}${pending[v.name] ? ' pending' : ''}${selected === v.name ? ' selected' : ''}`);
+    m.text.textContent = vw.label;
+    m.bolt.setAttribute('class', 'bolt' + (v.powered ? ' on' : ''));
+    m.bolt.style.display = v.mapped && v.powered !== null ? '' : 'none';
+  }
+  renderTable(); renderSelected();
+}
+
+const busy = () => state.seq && ['running', 'aborting'].includes(state.seq.state);
+function renderSeq() {
+  const s = state.seq, box = $('#seq');
+  if (!s) { box.innerHTML = ''; return; }
+  const cls = s.error ? 'closed' : busy() ? 'unknown' : 'open';
+  box.innerHTML = `Sequence: <span class="pill ${cls}">${s.state.toUpperCase()}</span>` +
+    (s.name ? ` ${s.name} — step ${s.step}/${s.total_steps}` : '') +
+    (s.error ? ` <b style="color:#ff9a95">GPIO error ${s.error}; reset required</b>` : '') +
+    (s.comment ? `<div style="color:var(--muted)">${s.comment.replace(/[<>&]/g, '')}</div>` : '');
+}
+function describe(v, past) {
+  const vw = viewOf(v); return vw.label ? vw.label + ' (' + (v.powered ? 'powered' : 'unpowered') + ')' : '';
+}
+
+function renderTable() {
+  const rows = state.valves.map(v => {
+    const vw = viewOf(v);
+    const st = v.mapped ? vw.label : 'not in map';
+    return `<tr class="row-v${selected === v.name ? ' sel' : ''}" data-n="${v.name}">
+      <td><b>${v.name}</b>${v.on_diagram ? '' : ' <span style="color:var(--muted)">(not on diagram)</span>'}</td>
+      <td>${v.channel ?? '—'}</td><td><span class="pill ${vw.cls}">${st}</span></td>
+      <td>${v.powered === null ? '—' : v.powered ? 'POWERED' : 'UNPOWERED'}</td><td>${v.control}</td></tr>`;
+  });
+  $('#rows').innerHTML = rows.join('');
+  $('#rows').querySelectorAll('tr').forEach(tr => tr.onclick = () => select(tr.dataset.n));
+}
+
+function select(name) { selected = name; poll(); }
+
+function renderSelected() {
+  const v = state.valves.find(x => x.name === selected);
+  const box = $('#sel');
+  if (!v) return;
+  const vw = viewOf(v);
+  const nc = v.normally;
+  const openLbl = nc ? 'OPEN' : 'POWER ON', closeLbl = nc ? 'CLOSE' : 'POWER OFF';
+  const can = armed && v.mapped && state.connected && !busy();
+  box.innerHTML = `<h2>Selected valve</h2>
+    <div class="name">${v.name} <span class="pill ${vw.cls}">${v.mapped ? (vw.label || 'unknown') : 'not in valve map'}</span></div>
+    <dl><dt>Channel</dt><dd>${v.channel ?? '—'}</dd>
+        <dt>Normally</dt><dd>${nc === 'NC' ? 'Closed (NC)' : nc === 'NO' ? 'Open (NO)' : 'not specified'}</dd>
+        <dt>Power</dt><dd>${v.powered === null ? 'unknown' : v.powered ? 'POWERED' : 'UNPOWERED'}</dd>
+        <dt>Control</dt><dd>${v.control}</dd></dl>
+    <div class="row"><button class="go grow" id="b-open" ${can ? '' : 'disabled'}>${openLbl}</button>
+    <button class="stop grow" id="b-close" ${can ? '' : 'disabled'}>${closeLbl}</button></div>
+    <div style="color:var(--muted);font-size:12px;margin-top:6px">${can ? '' :
+      !v.mapped ? 'This valve has no channel in valve_map.json.' : busy() ? 'MANUAL CONTROL BLOCKED: a sequence is running. Wait for it or abort.' : !armed ? 'Press ARM COMMANDS to enable buttons.' : 'Waiting for telemetry.'}</div>`;
+  // open == powered for NC valves, unpowered for NO valves; without NC/NO info, open = power on
+  const poweredForOpen = nc === 'NO' ? false : true;
+  $('#b-open').onclick = () => actuate(v, poweredForOpen, openLbl);
+  $('#b-close').onclick = () => actuate(v, !poweredForOpen, closeLbl);
+}
+
+async function actuate(v, powered, label) {
+  rearm();
+  log(`${v.name}: ${label} → ${powered ? 'power' : 'unpower'} ch ${v.channel}`);
+  try {
+    const r = await fetch('/api/actuate', { method: 'POST', headers: H, body: JSON.stringify({ name: v.name, powered }) }).then(r => r.json());
+    if (!r.ok) throw new Error(r.error);
+    pending[v.name] = { want: powered, t: Date.now() };
+  } catch (e) { log(`${v.name}: command failed: ${e.message}`, 'err'); }
+}
+
+$('#abort').onclick = async () => {
+  log('ABORT requested');
+  try {
+    const r = await fetch('/api/abort', { method: 'POST', headers: H, body: '{}' }).then(r => r.json());
+    if (!r.ok) throw new Error(r.error);
+    log('Abort sent; check the sequence state and outputs before another run', 'ok'); setArmed(false);
+  } catch (e) { log('Abort failed: ' + e.message, 'err'); }
+};
+
+// ---------- arm / disarm
+function setArmed(on) {
+  armed = on; clearTimeout(armTimer);
+  const b = $('#arm'); b.classList.toggle('on', on); b.textContent = on ? 'ARMED – click to disarm' : 'ARM COMMANDS';
+  if (on) rearm();
+  renderSelected();
+}
+function rearm() { clearTimeout(armTimer); if (armed) armTimer = setTimeout(() => { setArmed(false); log('Auto-disarmed (idle)'); }, 30000); }
+$('#arm').onclick = () => setArmed(!armed);
+addEventListener('keydown', e => { if (e.key === 'Escape') setArmed(false); });
+
+// ---------- pan / zoom / edit layout
+let dragMoved = false;
+const applyVB = () => svg.setAttribute('viewBox', `${vb.x} ${vb.y} ${vb.w} ${vb.h}`);
+function svgPt(e) { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); }
+
+function setupPanZoom() {
+  const st = $('#stage');
+  st.addEventListener('wheel', e => {
+    e.preventDefault();
+    const p = svgPt(e), k = Math.pow(1.0015, e.deltaY);
+    const nw = Math.min(vbFull.w * 1.2, Math.max(500, vb.w * k)), f = nw / vb.w;
+    vb = { x: p.x - (p.x - vb.x) * f, y: p.y - (p.y - vb.y) * f, w: nw, h: vb.h * f }; applyVB();
+  }, { passive: false });
+  st.addEventListener('pointerdown', e => {
+    if (e.target.closest('.mk') || e.target.closest('#legend')) return;
+    const start = { x: e.clientX, y: e.clientY, vx: vb.x, vy: vb.y };
+    const scale = vb.w / svg.getBoundingClientRect().width; st.classList.add('dragging');
+    const move = ev => { vb.x = start.vx - (ev.clientX - start.x) * scale; vb.y = start.vy - (ev.clientY - start.y) * scale; applyVB(); };
+    const up = () => { st.classList.remove('dragging'); removeEventListener('pointermove', move); removeEventListener('pointerup', up); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  });
+  $('#fit').onclick = () => { vb = { ...vbFull }; applyVB(); };
+}
+
+function startMarkerDrag(e, v, g) {
+  dragMoved = false;
+  if (!editMode) return;
+  e.stopPropagation();
+  const move = ev => {
+    const p = svgPt(ev); v.x = Math.round(p.x); v.y = Math.round(p.y); dragMoved = true;
+    g.setAttribute('transform', `translate(${v.x} ${v.y})`);
+  };
+  const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); setTimeout(() => dragMoved = false, 0); };
+  addEventListener('pointermove', move); addEventListener('pointerup', up);
+}
+
+$('#edit').onclick = async () => {
+  if (!editMode) { editMode = true; document.body.classList.add('edit'); $('#edit').textContent = 'Save layout'; log('Edit mode: drag markers onto their valves, then Save layout'); return; }
+  const r = await fetch('/api/layout', { method: 'POST', headers: H, body: JSON.stringify(layout) }).then(r => r.json());
+  editMode = false; document.body.classList.remove('edit'); $('#edit').textContent = 'Edit layout';
+  log(r.ok ? 'Layout saved to gui/valve_layout.json' : 'Save failed: ' + r.error, r.ok ? 'ok' : 'err');
+};
+
+init();
+</script>
+</body>
+</html>
