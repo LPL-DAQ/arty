@@ -32,13 +32,26 @@ from the client, you return to the `CMD>` prompt.
 | Yellow dot on a marker | GPIO readback says the valve is powered |
 | Control column | `MANUAL` (set by hand), `SEQUENCE` (held by a running sequence), or `—` |
 
+Pressure readings: every PT on the diagram shows its live value (psi) in a dark label next to it, and the
+**Pressures (psi)** list in the side panel shows all of them, including PTs that are not drawn (PT-005, PT-103...).
+Labels turn grey with "(stale)" if no telemetry packet arrived in the last 2 seconds. PT values come from the UDP
+telemetry stream, so they only appear when started from the client with `gui` (not with `--no-data`). With
+`--sim` they are fake numbers.
+
+Hand valves (valves with no channel in `valve_map.json`, such as GBV, TV, HBV, NVG and BVG): the board can't move
+or read these, so you mark them yourself. Click the valve on the diagram to swap its mark between OPEN and CLOSED,
+or use MARK OPEN / MARK CLOSED / Clear in the side panel. A blue ring and a `*` (for example `OPEN*`) mean "hand-marked,
+not a board reading". Marks are saved in your browser (they survive a refresh, but are per browser and per port).
+
 Other controls:
 
 - **ABORT** is the same as `abort` in `vlvseq`: it aborts the sequence and requests all outputs off. It does not
   need arming, so it is always available.
 - **Esc** disarms. Arming also expires after 30 seconds without a command.
 - **Fit** resets the zoom. The mouse wheel zooms and dragging the background pans.
-- **Edit layout** lets you drag markers onto their valves; **Save layout** writes `valve_layout.json`.
+- **Edit layout** lets you drag valve markers and PT labels into place; **Save layout** writes `valve_layout.json`.
+- **Sizes** (small drop-down under the buttons) has three sliders: valve circles, valve text and PT readings.
+  They apply instantly and are saved to `valve_layout.json` automatically.
 
 ## Everything that was added or changed
 
@@ -49,14 +62,19 @@ Other controls:
 | `gui/Ranger_1_P_ID.svg` | New (copy) | Your P&ID, unmodified |
 | `gui/valve_layout.json` | New | Where each valve sits on the diagram, and whether it is NC or NO |
 | `gui/README.md` | New | This file |
-| `client-new.py` | Edited, 6 lines added | A `cmd_valve_gui()` function and one menu entry, `gui` |
+| `client-new.py` | Edited, about 12 lines added | A `cmd_valve_gui()` function and one menu entry, `gui` |
 | `README.md` | Edited, 1 line added | One table row describing the new files |
 
 The edit to `client-new.py` is only this, placed right after `cmd_valve_sequences`:
 
     def cmd_valve_gui():
         from valve_gui import run_gui
-        run_gui(sock, console, client_commands=client_valve_commands.for_connection(sock))
+
+        def telemetry():  # latest UDP packet and when it arrived, for the PT readings on the diagram
+            with packet_lock:
+                pkt = latest_packet
+            return pkt, _last_packet_time
+        run_gui(sock, console, client_commands=client_valve_commands.for_connection(sock), telemetry=telemetry)
 
 plus this menu entry, right after the `vlvseq` entry:
 
@@ -77,6 +95,11 @@ Nothing else in `client-new.py` was touched, and `valve_status.py`, `valve_seque
 - **Names to channels.** Valve names come from `valve_map.json` (the same file the client and firmware use, via
   `app_paths.VALVE_MAP_PATH`). Names are matched to the diagram ignoring case, dashes and underscores, so `SV001`
   in the map matches `SV-001` on the diagram.
+- **PT readings.** `telemetry()` above hands the GUI the client's own latest UDP packet (`latest_packet`) under the
+  client's own lock. The GUI only reads it. It collects every `analog_sensors` field starting with `pt` and matches
+  it to the diagram by name (`PT-001` = `pt001`, `PTG-101` = `ptg101`). The GUI never opens the UDP port itself,
+  so it can't compete with the client for telemetry.
+- **Hand-valve marks.** These are only a note in your browser; nothing is sent to the board.
 - **Open/closed.** The board only reports whether the GPIO is powered. The GUI turns that into open/closed using
   NC/NO from `valve_layout.json`: an NC valve is open when powered, an NO valve is open when unpowered. This is
   inferred, not measured. It is not a position sensor, which is also what your valve guide says about readback.
@@ -112,13 +135,30 @@ Nothing else in `client-new.py` was touched, and `valve_status.py`, `valve_seque
 - **It is local only.** The server listens on `127.0.0.1`, so other computers cannot reach it. State-changing
   requests also need a custom header that other websites cannot add, which stops a webpage in your browser from
   sending commands to it.
+- **PT readings are read-only.** The GUI only reads the client's latest packet; it does not change the telemetry
+  subscription, the UDP port or any recording.
 - **It touches very little on disk.** It reads `valve_map.json`, the SVG and `valve_layout.json`. The only file it
   ever writes is `gui/valve_layout.json`, and only when you press Save layout. It never edits `valve_map.json` or
   the sequence files.
 - **No new dependencies.** It uses the Python standard library plus `protobuf` and `rich`, which the client already
   needs. The page loads nothing from the internet, so it works on an isolated test network.
 
+## Changing sizes, positions and what is shown
+
+- **Sizes:** use the **Sizes** sliders on the page, or edit `settings` in `gui/valve_layout.json`
+  (`marker_scale`, `text_scale`, `pt_scale`; 1.0 is the original large size). One valve can be made bigger or smaller
+  with `"r": 70` on its entry (the default is 78, multiplied by `marker_scale`).
+- **Move a marker or PT label:** Edit layout, drag it, Save layout. Where a PT label sits relative to its PT is set
+  by `"label": "top" | "bottom" | "left" | "right"` on its entry under `sensors`.
+- **Add a hand valve (for example a regulator):** add `{"name": "REG-004", "x": 1612, "y": 802}` to `valves`. If the
+  name is not in `valve_map.json` it is a hand valve you can click to mark.
+- **Add a PT:** add `{"name": "PT-005", "x": ..., "y": ..., "label": "top"}` to `sensors`. The name must match the
+  telemetry field once dashes are removed (`PT-005` = `pt005`).
+
 ## Known limits
+
+- **PT readings need the client.** From the client (`gui` command) they are live. Standalone `uv run valve_gui.py`
+  does not subscribe to the data stream, so PTs show `—` there; use the client for PT values.
 
 - **Not tested on real hardware.** It was tested with a fake board and with stand-ins for `clover_pb2` and
   `named_sequences`, not against your board. Try it with valve loads disconnected first, as the startup checklist in
@@ -129,6 +169,7 @@ Nothing else in `client-new.py` was touched, and `valve_status.py`, `valve_seque
 - **Marker positions are estimates.** They were placed by reading the drawing. Use Edit layout to correct them.
 - **NC/NO values come from the diagram labels.** Check them against your wiring. GBV, TV and HBV valves have no
   NC/NO set, so they show power on/off only.
+- **Hand-valve marks can be wrong.** They show what you last marked, not what the valve is really doing.
 - **Starting sequences is not in the GUI.** Use `vlvseq` for `run <name>`. The GUI shows the running sequence's
   state and step, and can abort it.
 

@@ -2544,7 +2544,12 @@ def cmd_valve_sequences():
 def cmd_valve_gui():
     # Like vlvseq, the GUI owns command/reply traffic on the socket until it is closed (Ctrl+C).
     from valve_gui import run_gui
-    run_gui(sock, console, client_commands=client_valve_commands.for_connection(sock))
+
+    def telemetry():  # latest UDP packet and when it arrived, for the PT readings on the diagram
+        with packet_lock:
+            pkt = latest_packet
+        return pkt, _last_packet_time
+    run_gui(sock, console, client_commands=client_valve_commands.for_connection(sock), telemetry=telemetry)
 
 
 MENU_ITEMS = [

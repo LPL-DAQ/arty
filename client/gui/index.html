@@ -60,6 +60,17 @@
   .mk text { font:700 54px system-ui,sans-serif; text-anchor:middle; paint-order:stroke; stroke:#fff; stroke-width:14px; stroke-linejoin:round; }
   .mk.open text { fill:#007a33; } .mk.closed text { fill:#b71c1c; } .mk.unknown text { fill:#a66f00; }
   .mk .bolt { stroke-width:5; stroke:#555; fill:#fff; } .mk .bolt.on { fill:#ffd600; stroke:#8a6d00; }
+  .mk.marked-open .ring   { fill:rgba(0,200,83,.30);  stroke:#1565c0; }
+  .mk.marked-closed .ring { fill:rgba(229,57,53,.28); stroke:#1565c0; }
+  .mk.marked-open text { fill:#007a33; } .mk.marked-closed text { fill:#b71c1c; }
+  .pt { pointer-events:none; } body.edit .pt { pointer-events:all; cursor:move; }
+  .pt rect { fill:#10141a; stroke:#4da3ff; stroke-width:5; }
+  .pt text { font:700 44px ui-monospace,Menlo,Consolas,monospace; fill:#fff; dominant-baseline:central; }
+  .pt.stale rect { stroke:#777; } .pt.stale text { fill:#9aa; }
+  #ptgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:3px 10px; font:12px ui-monospace,Menlo,Consolas,monospace; }
+  #ptgrid span { color:var(--muted); } #ptgrid b { float:right; font-weight:600; }
+  #sizes label { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--muted); margin-top:4px; }
+  #sizes input { flex:1; }
   body.edit .mk { cursor:move; } body.edit .mk .ring { stroke-dasharray:18 10; }
 </style>
 </head>
@@ -71,7 +82,8 @@
       <span><i style="background:var(--closed)"></i>Closed</span>
       <span><i style="background:var(--unk)"></i>Unknown</span>
       <span><i style="background:#ffd600;border:1px solid #8a6d00"></i>Powered</span>
-      <span><i style="background:#90a4ae"></i>Not in valve map</span>
+      <span><i style="background:#90a4ae"></i>Hand valve (click to mark)</span>
+      <span><i style="background:#fff;border:3px solid #1565c0"></i>Blue ring* = hand-marked</span>
     </div>
   </div>
   <aside id="side">
@@ -86,9 +98,15 @@
         <button id="edit">Edit layout</button>
         <button id="fit">Fit</button>
       </div>
+      <details id="sizes" style="margin-top:8px"><summary style="cursor:pointer;color:var(--muted);font-size:12px">Sizes</summary>
+        <label>Valve circles <input type="range" id="sz-m" min="0.3" max="1.5" step="0.05"></label>
+        <label>Valve text <input type="range" id="sz-t" min="0.3" max="1.5" step="0.05"></label>
+        <label>PT readings <input type="range" id="sz-p" min="0.3" max="1.8" step="0.05"></label>
+      </details>
       <div id="seq" style="margin-top:8px;font-size:13px"></div>
       <div id="armnote" style="color:var(--muted);font-size:12px;margin-top:6px">Disarmed: clicking valves only selects them. Arming auto-disarms after 30 s idle (or press Esc). Open/closed is inferred from GPIO readback and NC/NO, not a position sensor.</div>
     </div>
+    <div class="sec" id="ptsec"><h2>Pressures (psi) <span id="ptage" style="text-transform:none;letter-spacing:0"></span></h2><div id="ptgrid"></div></div>
     <div class="sec" id="sel"><h2>Selected valve</h2><div style="color:var(--muted)">Click a valve on the diagram.</div></div>
     <div id="tablewrap" class="sec" style="padding-top:6px">
       <table><thead><tr><th>Valve</th><th>Ch</th><th>State</th><th>Power</th><th>Control</th></tr></thead><tbody id="rows"></tbody></table>
@@ -104,6 +122,18 @@ const H = { 'Content-Type': 'application/json', 'X-Clover-GUI': '1' };
 let svg, overlay, layout, state = { valves: [] }, vb, vbFull;
 let markers = {}, selected = null, armed = false, armTimer = null, editMode = false;
 const pending = {};  // name -> {want, t}
+let sensorEls = {}, marks = {};   // marks: hand-valve name -> 'open' | 'closed' (kept in this browser only)
+try { marks = JSON.parse(localStorage.getItem('valveMarks') || '{}'); } catch (e) {}
+function setMark(name, val) {
+  if (val) marks[name] = val; else delete marks[name];
+  try { localStorage.setItem('valveMarks', JSON.stringify(marks)); } catch (e) {}
+  renderState();
+}
+const S = () => layout.settings || (layout.settings = {});
+const ms = () => S().marker_scale ?? 0.6, ts = () => S().text_scale ?? 0.7, ps = () => S().pt_scale ?? 0.8;
+const mkT = v => `translate(${v.x} ${v.y}) scale(${ms()})`;
+const ptT = s => `translate(${s.x} ${s.y}) scale(${ps()})`;
+const ptKey = n => n.replace(/[^A-Za-z0-9]/g, '').toLowerCase();
 
 function log(msg, cls = '') {
   const d = document.createElement('div'); d.className = cls;
@@ -122,27 +152,62 @@ async function init() {
   svg.removeAttribute('width'); svg.removeAttribute('height');
   vbFull = { x: 0, y: 0, w: W, h: Hh }; vb = { ...vbFull }; applyVB();
   overlay = document.createElementNS(NS, 'g'); svg.appendChild(overlay);
-  buildMarkers(); setupPanZoom();
+  buildMarkers(); syncSliders(); setupPanZoom();
   poll(); setInterval(poll, 250);
 }
 
 function buildMarkers() {
-  overlay.innerHTML = ''; markers = {};
+  overlay.innerHTML = ''; markers = {}; sensorEls = {};
   for (const v of layout.valves) {
     const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'mk unmapped');
-    g.setAttribute('transform', `translate(${v.x} ${v.y})`);
-    const r = v.r || 78, side = v.label === 'right';
-    g.innerHTML = `<circle class="ring" r="${r}"/><text ${side ? `x="${r + 20}" y="19" style="text-anchor:start"` : `y="${-r - 22}"`}></text>` +
+    g.setAttribute('transform', mkT(v));
+    const r = v.r || 78, side = v.label === 'right', k = ts() / ms();
+    const tt = side ? `translate(${r + 20} ${19 * k}) scale(${k})` : `translate(0 ${-r - 22 * k}) scale(${k})`;
+    g.innerHTML = `<circle class="ring" r="${r}"/><text ${side ? 'style="text-anchor:start" ' : ''}transform="${tt}"></text>` +
                   `<circle class="bolt" cx="${r * .74}" cy="${-r * .74}" r="${Math.max(12, r / 4)}"/>`;
-    g.addEventListener('click', e => { if (!dragMoved) select(v.name); });
-    g.addEventListener('pointerdown', e => startMarkerDrag(e, v, g));
+    g.addEventListener('click', () => {
+      if (dragMoved) return;
+      select(v.name);
+      const sv = state.valves.find(x => x.name === v.name);
+      if (sv && !sv.mapped && !editMode) setMark(v.name, marks[v.name] === 'open' ? 'closed' : 'open');
+    });
+    g.addEventListener('pointerdown', e => startMarkerDrag(e, v, g, mkT));
     overlay.appendChild(g); markers[v.name] = { g, text: g.querySelector('text'), bolt: g.querySelector('.bolt') };
   }
+  for (const s of layout.sensors || []) {
+    const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'pt'); g.setAttribute('transform', ptT(s));
+    g.innerHTML = '<rect rx="14"/><text>—</text>';
+    g.addEventListener('pointerdown', e => startMarkerDrag(e, s, g, ptT));
+    overlay.appendChild(g); sensorEls[s.name] = { g, rect: g.querySelector('rect'), text: g.querySelector('text') };
+  }
+}
+
+function renderSensors() {
+  const vals = state.sensors || {}, stale = state.sensor_age == null || state.sensor_age > 2;
+  for (const s of layout.sensors || []) {
+    const el = sensorEls[s.name]; if (!el) continue;
+    const val = vals[ptKey(s.name)];
+    el.text.textContent = val == null ? '—' : val.toFixed(1);
+    el.g.setAttribute('class', 'pt' + (val == null || stale ? ' stale' : ''));
+    const pos = { top: [0, -78, 'middle'], bottom: [0, 78, 'middle'], left: [-56, 0, 'end'], right: [56, 0, 'start'] }[s.label || 'top'];
+    el.text.setAttribute('text-anchor', pos[2]); el.text.setAttribute('x', pos[0]); el.text.setAttribute('y', pos[1]);
+    const b = el.text.getBBox();
+    if (b.width) { el.rect.setAttribute('x', b.x - 12); el.rect.setAttribute('y', b.y - 7);
+                   el.rect.setAttribute('width', b.width + 24); el.rect.setAttribute('height', b.height + 14); }
+  }
+  const names = {}; for (const s of layout.sensors || []) names[ptKey(s.name)] = s.name;
+  const keys = Object.keys(vals).sort();
+  $('#ptgrid').innerHTML = keys.length ? keys.map(k => `<div><span>${names[k] || k.toUpperCase()}</span><b${stale ? ' style="color:#777"' : ''}>${vals[k].toFixed(1)}</b></div>`).join('')
+    : '<div style="grid-column:1/4;color:var(--muted)">No PT data (needs live telemetry; run <b style="float:none">gui</b> from client-new.py).</div>';
+  $('#ptage').textContent = state.sensor_age == null ? '' : (stale ? '(stale)' : '(live)');
 }
 
 // ---------- state polling and rendering
 function viewOf(v) {
-  if (!v.mapped) return { cls: 'unmapped', label: '' };
+  if (!v.mapped) {
+    const m = marks[v.name];
+    return m ? { cls: 'marked-' + m, pill: m, label: m.toUpperCase() + '*' } : { cls: 'unmapped', label: '' };
+  }
   if (v.powered === null) return { cls: 'unknown', label: '?' };
   if (v.open === null) return { cls: v.powered ? 'open' : 'closed', label: v.powered ? 'ON' : 'OFF' };
   return { cls: v.open ? 'open' : 'closed', label: v.open ? 'OPEN' : 'CLOSED' };
@@ -151,6 +216,9 @@ function viewOf(v) {
 async function poll() {
   try { state = await fetch('/api/state').then(r => r.json()); }
   catch { $('#conn').innerHTML = '<b class="bad">GUI server unreachable</b>'; return; }
+  renderState();
+}
+function renderState() {
   $('#conn').innerHTML = state.connected ? '<b>● board connected</b>' : '<b class="bad">● no board status</b>';
   $('#banner').textContent = state.message || 'NO BOARD STATUS';
   $('#banner').style.display = (!state.connected || state.message) ? 'block' : 'none';
@@ -169,7 +237,7 @@ async function poll() {
     m.bolt.setAttribute('class', 'bolt' + (v.powered ? ' on' : ''));
     m.bolt.style.display = v.mapped && v.powered !== null ? '' : 'none';
   }
-  renderTable(); renderSelected();
+  renderTable(); renderSelected(); renderSensors();
 }
 
 const busy = () => state.seq && ['running', 'aborting'].includes(state.seq.state);
@@ -189,10 +257,10 @@ function describe(v, past) {
 function renderTable() {
   const rows = state.valves.map(v => {
     const vw = viewOf(v);
-    const st = v.mapped ? vw.label : 'not in map';
+    const st = v.mapped || marks[v.name] ? vw.label : 'hand valve';
     return `<tr class="row-v${selected === v.name ? ' sel' : ''}" data-n="${v.name}">
       <td><b>${v.name}</b>${v.on_diagram ? '' : ' <span style="color:var(--muted)">(not on diagram)</span>'}</td>
-      <td>${v.channel ?? '—'}</td><td><span class="pill ${vw.cls}">${st}</span></td>
+      <td>${v.channel ?? '—'}</td><td><span class="pill ${vw.pill || vw.cls}">${st}</span></td>
       <td>${v.powered === null ? '—' : v.powered ? 'POWERED' : 'UNPOWERED'}</td><td>${v.control}</td></tr>`;
   });
   $('#rows').innerHTML = rows.join('');
@@ -206,6 +274,19 @@ function renderSelected() {
   const box = $('#sel');
   if (!v) return;
   const vw = viewOf(v);
+  if (!v.mapped) {
+    const m = marks[v.name];
+    box.innerHTML = `<h2>Selected valve</h2>
+      <div class="name">${v.name} <span class="pill ${vw.pill || vw.cls}">${m ? vw.label : 'not marked'}</span></div>
+      <div style="color:var(--muted);margin:6px 0">Hand valve: no channel in valve_map.json, so the board can't move or read it.
+      Click it on the diagram (or use these buttons) to mark what you set it to. Marks are saved in this browser only.</div>
+      <div class="row"><button class="go grow" id="m-open">MARK OPEN</button><button class="stop grow" id="m-closed">MARK CLOSED</button>
+      <button id="m-clear">Clear</button></div>`;
+    $('#m-open').onclick = () => setMark(v.name, 'open');
+    $('#m-closed').onclick = () => setMark(v.name, 'closed');
+    $('#m-clear').onclick = () => setMark(v.name, null);
+    return;
+  }
   const nc = v.normally;
   const openLbl = nc ? 'OPEN' : 'POWER ON', closeLbl = nc ? 'CLOSE' : 'POWER OFF';
   const can = armed && v.mapped && state.connected && !busy();
@@ -279,17 +360,29 @@ function setupPanZoom() {
   $('#fit').onclick = () => { vb = { ...vbFull }; applyVB(); };
 }
 
-function startMarkerDrag(e, v, g) {
+function startMarkerDrag(e, v, g, tf) {
   dragMoved = false;
   if (!editMode) return;
   e.stopPropagation();
+  const p0 = svgPt(e), dx = v.x - p0.x, dy = v.y - p0.y;   // keep the point you grabbed under the cursor
   const move = ev => {
-    const p = svgPt(ev); v.x = Math.round(p.x); v.y = Math.round(p.y); dragMoved = true;
-    g.setAttribute('transform', `translate(${v.x} ${v.y})`);
+    const p = svgPt(ev); v.x = Math.round(p.x + dx); v.y = Math.round(p.y + dy); dragMoved = true;
+    g.setAttribute('transform', tf(v));
   };
   const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); setTimeout(() => dragMoved = false, 0); };
   addEventListener('pointermove', move); addEventListener('pointerup', up);
 }
+
+// size sliders: apply live, save to gui/valve_layout.json shortly after you stop moving them
+let saveTimer = null;
+for (const [id, key, def] of [['sz-m', 'marker_scale', 0.6], ['sz-t', 'text_scale', 0.7], ['sz-p', 'pt_scale', 0.8]]) {
+  $('#' + id).addEventListener('input', e => {
+    S()[key] = +e.target.value; buildMarkers(); renderState();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => fetch('/api/layout', { method: 'POST', headers: H, body: JSON.stringify(layout) }), 600);
+  });
+}
+function syncSliders() { $('#sz-m').value = ms(); $('#sz-t').value = ts(); $('#sz-p').value = ps(); }
 
 $('#edit').onclick = async () => {
   if (!editMode) { editMode = true; document.body.classList.add('edit'); $('#edit').textContent = 'Save layout'; log('Edit mode: drag markers onto their valves, then Save layout'); return; }
