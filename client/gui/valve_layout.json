@@ -1,5 +1,5 @@
 {
-  "_note": "x/y are pixel positions on the SVG (5287x3325). Valves: 'normally' is NC or NO (omit if unknown); optional 'r' (marker radius) and 'label':'right'. A valve whose name is not in valve_map.json is a hand valve: click it on the page to mark it open/closed. Sensors: PT labels show the reading from analog_sensors (PT-001 -> pt001); 'label' is top/bottom/left/right. settings: marker_scale (valve circles), text_scale (OPEN/CLOSED text), pt_scale (PT readings); also adjustable on the page.",
+  "_note": "x/y are pixel positions on the SVG (5287x3325). Valves: 'normally' is NC or NO (omit if unknown); optional 'r' (marker radius) and 'label':'right'. A valve whose name is not in valve_map.json is a hand valve: click it on the page to mark it open/closed. Sensors: PT labels show the reading from analog_sensors (PT-001 -> pt001); 'label' is top/bottom/left/right. settings: marker_scale (valve circles), text_scale (OPEN/CLOSED text), pt_scale (PT readings); also adjustable on the page. Sensors may set 'field' to override which telemetry field is shown (default: the name without dashes, lower case; TC-102.5 -> tc102_5). TC- sensors show degrees C with an orange border. TC-101 is on the drawing but the firmware has no tc101 field, so it is not included.",
   "valves": [
     {
       "name": "SV-001",
@@ -216,6 +216,31 @@
       "x": 2578,
       "y": 2516,
       "label": "top"
+    },
+    {
+      "name": "TC-102",
+      "x": 3567,
+      "y": 702,
+      "label": "top"
+    },
+    {
+      "name": "TC-102.5",
+      "x": 3813,
+      "y": 704,
+      "label": "top",
+      "field": "tc102_5"
+    },
+    {
+      "name": "TCO-401",
+      "x": 4069,
+      "y": 1213,
+      "label": "right"
+    },
+    {
+      "name": "TCF-401",
+      "x": 4069,
+      "y": 1346,
+      "label": "right"
     }
   ]
 }

@@ -202,6 +202,132 @@ class SimBoard:
         with self.lock:
             self.powered = self.manual = 0
 
+    def telemetry(self):
+        """Fake PT readings that drift, so the diagram has something to show."""
+        import math
+        t = time.time()
+        names = [s['name'].replace('-', '').lower() for s in json.loads(LAYOUT_PATH.read_text()).get('sensors', [])]
+        names += ['pt005', 'pt006', 'pt103', 'pt203']   # PTs the client knows that are not on the diagram
+        out = {n: 300 + 40 * i + 25 * math.sin(t / 2 + i) for i, n in enumerate(names)}
+        for i, n in enumerate(['tc002', 'tc102', 'tc102_5', 'tcf401', 'tco401']):
+            out[n] = 20 + 5 * i + 2 * math.sin(t / 3 + i)
+        out['battery_voltage'] = 24.0 + 0.1 * math.sin(t)
+        return out, 0.0, {'seq': int(t * 5), 'state': 'STATE_IDLE'}
+
+
+# --------------------------------------------------------------------------- sensor readings
+def read_sensors(pkt):
+    """{'pt001': psi, 'tc102': degC, 'battery_voltage': V, ...} for every PT, TC and voltage field the firmware wrote."""
+    sensors = pkt.analog_sensors
+    out = {}
+    for fd in sensors.DESCRIPTOR.fields:
+        name = fd.name.lower()
+        if not name.startswith(('pt', 'tc')) and name != 'battery_voltage':
+            continue
+        try:
+            if not sensors.HasField(fd.name):   # field absent = the firmware did not write it
+                continue
+        except ValueError:                      # plain (non-optional) field: always present
+            pass
+        try:
+            out[name] = float(getattr(sensors, fd.name))
+        except (TypeError, ValueError):
+            pass
+    return out
+
+
+def packet_sensors(getter):
+    """Wrap getter() -> (latest DataPacket or None, time it arrived) into
+    read() -> (sensor dict, age in s, {'seq': packet sequence number, 'state': system state})."""
+    def read():
+        pkt, received = getter()
+        if pkt is None:
+            return {}, None, {}
+        meta = {'seq': int(pkt.sequence_number)}
+        try:
+            import clover_pb2
+            meta['state'] = clover_pb2.SystemState.Name(pkt.state)
+        except Exception:
+            pass
+        return read_sensors(pkt), (time.time() - received if received else None), meta
+    return read
+
+
+class TelemetryListener:
+    """Standalone mode only: receives the UDP DataPacket stream itself (the client does this when you use `gui`)."""
+
+    def __init__(self, host='0.0.0.0', port=19691):
+        self.host, self.port = host, port
+        self.sock = None
+        self.packet = None
+        self.received = 0.0
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+
+    def start(self):
+        import clover_pb2
+        self.pb = clover_pb2
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind((self.host, self.port))
+        self.sock.settimeout(1)
+        threading.Thread(target=self._loop, daemon=True, name='valve-gui-telemetry').start()
+
+    def _loop(self):
+        while not self.stop_event.is_set():
+            try:
+                data, _ = self.sock.recvfrom(4096)
+                packet = self.pb.DataPacket()
+                packet.ParseFromString(data)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            except Exception:
+                continue   # a bad datagram must not stop the listener
+            with self.lock:
+                self.packet, self.received = packet, time.time()
+
+    def latest(self):
+        with self.lock:
+            return self.packet, self.received
+
+    def stop(self):
+        self.stop_event.set()
+        if self.sock:
+            self.sock.close()
+
+
+def subscribe_data_stream(connection):
+    """Ask the board to start sending telemetry to this machine (same request the client sends at startup)."""
+    import clover_pb2
+    from google.protobuf.internal.encoder import _VarintBytes
+    request = clover_pb2.Request()
+    request.subscribe_data_stream.SetInParent()
+    raw = request.SerializeToString()
+    connection.settimeout(3)
+    connection.sendall(_VarintBytes(len(raw)) + raw)
+    length = shift = 0
+    while True:
+        b = connection.recv(1)
+        if not b:
+            raise ConnectionError('Connection closed while reading response length')
+        length |= (b[0] & 0x7F) << shift
+        if not b[0] & 0x80:
+            break
+        shift += 7
+    data = b''
+    while len(data) < length:
+        chunk = connection.recv(length - len(data))
+        if not chunk:
+            raise ConnectionError('Connection closed while reading response body')
+        data += chunk
+    response = clover_pb2.Response()
+    response.ParseFromString(data)
+    if response.HasField('err'):
+        raise CommandError(response.err)
+    connection.settimeout(None)
+
 
 # --------------------------------------------------------------------------- GUI server
 def norm(s):
@@ -210,8 +336,9 @@ def norm(s):
 
 
 class App:
-    def __init__(self, board):
+    def __init__(self, board, telemetry=None):
         self.board = board
+        self.telemetry = telemetry or getattr(board, 'telemetry', None)
 
     def layout(self):
         return json.loads(LAYOUT_PATH.read_text())
@@ -231,8 +358,21 @@ class App:
         for key, (name, ch) in by_norm.items():
             if key not in used:
                 out.append(self._valve(name, ch, None, snap, False))
+        sensors, age, meta, note = {}, None, {}, None
+        if self.telemetry is None:
+            note = 'No telemetry source: start without --no-data, or use the gui command inside client-new.py.'
+        else:
+            try:
+                result = self.telemetry()
+                sensors, age = result[0], result[1]
+                meta = result[2] if len(result) > 2 else {}
+                if age is None:
+                    note = 'Waiting for telemetry... (none received yet).'
+            except Exception as exc:
+                note = f'Telemetry error: {exc}'
         return {'connected': snap['connected'], 'message': snap.get('message') or map_error,
-                'seq': snap.get('seq'), 'time': time.time(), 'valves': out}
+                'seq': snap.get('seq'), 'time': time.time(), 'valves': out,
+                'sensors': sensors, 'sensor_age': age, 'sensor_meta': meta, 'sensor_note': note}
 
     @staticmethod
     def _valve(name, ch, normally, snap, on_diagram):
@@ -309,10 +449,10 @@ def make_handler(app):
     return Handler
 
 
-def serve(board, port=8765, open_browser=True, say=print):
+def serve(board, port=8765, open_browser=True, say=print, telemetry=None):
     """Serve the GUI until Ctrl+C. Returns after the board poller has stopped."""
     try:
-        httpd = ThreadingHTTPServer(('127.0.0.1', port), make_handler(App(board)))
+        httpd = ThreadingHTTPServer(('127.0.0.1', port), make_handler(App(board, telemetry)))
     except OSError as exc:
         say(f'Cannot start the valve GUI on port {port}: {exc}')
         board.stop()
@@ -330,11 +470,15 @@ def serve(board, port=8765, open_browser=True, say=print):
         board.stop()
 
 
-def run_gui(connection, console, client_commands=None, port=8765):
-    """Entry point used by client-new.py: reuse the client's existing board connection."""
+def run_gui(connection, console, client_commands=None, port=8765, telemetry=None):
+    """Entry point used by client-new.py: reuse the client's existing board connection.
+
+    telemetry: optional function returning (latest DataPacket or None, time it arrived); used for the PT readings.
+    """
     board = ValveBoard(connection, client_commands)
     board.start()
-    serve(board, port, say=lambda m: console.print(m, markup=False))
+    serve(board, port, say=lambda m: console.print(m, markup=False),
+          telemetry=packet_sensors(telemetry) if telemetry else None)
     console.print('Returned to CMD. Closing the GUI does not stop a running sequence.', style='dim')
 
 
@@ -345,7 +489,11 @@ def main():
     ap.add_argument('--board-port', type=int, default=DEFAULT_PORT, help='board TCP command port')
     ap.add_argument('--port', type=int, default=8765, help='port for the GUI web page')
     ap.add_argument('--no-browser', action='store_true')
+    ap.add_argument('--no-data', action='store_true',
+                    help='do not receive telemetry (use if another client already holds the telemetry slot)')
+    ap.add_argument('--data-port', type=int, default=19691, help='UDP port for telemetry')
     args = ap.parse_args()
+    telemetry = listener = None
     if args.sim:
         board = SimBoard()
     else:
@@ -357,8 +505,25 @@ def main():
         conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
         conn.settimeout(None)
         board = ValveBoard(conn)
+        if not args.no_data:
+            # Same order as the client: bind the UDP port, then ask the board to send telemetry to us.
+            listener = TelemetryListener(port=args.data_port)
+            try:
+                listener.start()
+                subscribe_data_stream(conn)
+                telemetry = packet_sensors(listener.latest)
+                print(f'Receiving telemetry on UDP {args.data_port} (PT/TC readings will update live).')
+            except Exception as exc:
+                listener.stop()
+                print(f'No telemetry: {exc}\n'
+                      '(Another client may hold the board\'s telemetry slot or UDP port. Use the gui command inside '
+                      'that client instead, or start this with --no-data.)')
     board.start()
-    serve(board, args.port, open_browser=not args.no_browser)
+    try:
+        serve(board, args.port, open_browser=not args.no_browser, telemetry=telemetry)
+    finally:
+        if listener is not None:
+            listener.stop()
 
 
 if __name__ == '__main__':

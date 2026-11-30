@@ -66,8 +66,10 @@
   .pt { pointer-events:none; } body.edit .pt { pointer-events:all; cursor:move; }
   .pt rect { fill:#10141a; stroke:#4da3ff; stroke-width:5; }
   .pt text { font:700 44px ui-monospace,Menlo,Consolas,monospace; fill:#fff; dominant-baseline:central; }
+  .pt.tc rect { stroke:#ff9800; }
   .pt.stale rect { stroke:#777; } .pt.stale text { fill:#9aa; }
   #ptgrid { display:grid; grid-template-columns:repeat(3,1fr); gap:3px 10px; font:12px ui-monospace,Menlo,Consolas,monospace; }
+  #ptgrid .grp { grid-column:1/4; color:var(--muted); font:600 11px system-ui,sans-serif; text-transform:uppercase; letter-spacing:.06em; margin-top:4px; }
   #ptgrid span { color:var(--muted); } #ptgrid b { float:right; font-weight:600; }
   #sizes label { display:flex; gap:8px; align-items:center; font-size:12px; color:var(--muted); margin-top:4px; }
   #sizes input { flex:1; }
@@ -106,7 +108,7 @@
       <div id="seq" style="margin-top:8px;font-size:13px"></div>
       <div id="armnote" style="color:var(--muted);font-size:12px;margin-top:6px">Disarmed: clicking valves only selects them. Arming auto-disarms after 30 s idle (or press Esc). Open/closed is inferred from GPIO readback and NC/NO, not a position sensor.</div>
     </div>
-    <div class="sec" id="ptsec"><h2>Pressures (psi) <span id="ptage" style="text-transform:none;letter-spacing:0"></span></h2><div id="ptgrid"></div></div>
+    <div class="sec" id="ptsec"><h2>Sensors <span id="ptage" style="text-transform:none;letter-spacing:0"></span></h2><div id="ptgrid"></div></div>
     <div class="sec" id="sel"><h2>Selected valve</h2><div style="color:var(--muted)">Click a valve on the diagram.</div></div>
     <div id="tablewrap" class="sec" style="padding-top:6px">
       <table><thead><tr><th>Valve</th><th>Ch</th><th>State</th><th>Power</th><th>Control</th></tr></thead><tbody id="rows"></tbody></table>
@@ -186,20 +188,31 @@ function renderSensors() {
   const vals = state.sensors || {}, stale = state.sensor_age == null || state.sensor_age > 2;
   for (const s of layout.sensors || []) {
     const el = sensorEls[s.name]; if (!el) continue;
-    const val = vals[ptKey(s.name)];
-    el.text.textContent = val == null ? '—' : val.toFixed(1);
-    el.g.setAttribute('class', 'pt' + (val == null || stale ? ' stale' : ''));
+    const isTC = /^TC/i.test(s.name);
+    const val = vals[s.field || ptKey(s.name)];
+    el.text.textContent = val == null ? '—' : val.toFixed(1) + (isTC ? '°' : '');
+    el.g.setAttribute('class', 'pt' + (isTC ? ' tc' : '') + (val == null || stale ? ' stale' : ''));
     const pos = { top: [0, -78, 'middle'], bottom: [0, 78, 'middle'], left: [-56, 0, 'end'], right: [56, 0, 'start'] }[s.label || 'top'];
     el.text.setAttribute('text-anchor', pos[2]); el.text.setAttribute('x', pos[0]); el.text.setAttribute('y', pos[1]);
     const b = el.text.getBBox();
     if (b.width) { el.rect.setAttribute('x', b.x - 12); el.rect.setAttribute('y', b.y - 7);
                    el.rect.setAttribute('width', b.width + 24); el.rect.setAttribute('height', b.height + 14); }
   }
-  const names = {}; for (const s of layout.sensors || []) names[ptKey(s.name)] = s.name;
-  const keys = Object.keys(vals).sort();
-  $('#ptgrid').innerHTML = keys.length ? keys.map(k => `<div><span>${names[k] || k.toUpperCase()}</span><b${stale ? ' style="color:#777"' : ''}>${vals[k].toFixed(1)}</b></div>`).join('')
-    : '<div style="grid-column:1/4;color:var(--muted)">No PT data (needs live telemetry; run <b style="float:none">gui</b> from client-new.py).</div>';
-  $('#ptage').textContent = state.sensor_age == null ? '' : (stale ? '(stale)' : '(live)');
+  // side list: every PT, TC and voltage the firmware wrote, including ones that are not drawn
+  const names = {}; for (const s of layout.sensors || []) names[s.field || ptKey(s.name)] = s.name;
+  const groups = [['Pressures (psi)', k => k.startsWith('pt'), v => v.toFixed(1)],
+                  ['Temperatures (°C)', k => k.startsWith('tc'), v => v.toFixed(1)],
+                  ['Other (V)', k => !k.startsWith('pt') && !k.startsWith('tc'), v => v.toFixed(2)]];
+  const keys = Object.keys(vals).sort(), dim = stale ? ' style="color:#777"' : '';
+  let html = '';
+  for (const [title, test, fmt] of groups) {
+    const ks = keys.filter(test); if (!ks.length) continue;
+    html += `<div class="grp">${title}</div>` + ks.map(k => `<div><span>${names[k] || k.toUpperCase()}</span><b${dim}>${fmt(vals[k])}</b></div>`).join('');
+  }
+  $('#ptgrid').innerHTML = html || `<div style="grid-column:1/4;color:var(--muted)">${state.sensor_note || 'No sensor data yet.'}</div>`;
+  const m = state.sensor_meta || {};
+  $('#ptage').textContent = state.sensor_age == null ? '' :
+    `(${stale ? 'stale' : 'live'}, ${state.sensor_age.toFixed(1)} s old${m.seq != null ? ', seq #' + m.seq : ''}${m.state ? ', ' + m.state.replace('STATE_', '') : ''})`;
 }
 
 // ---------- state polling and rendering
